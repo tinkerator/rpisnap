@@ -1,4 +1,4 @@
-# rpisnap
+# rpisnap - a RPi camera server
 
 ## Overview
 
@@ -34,3 +34,46 @@ $ ./rpisnapper --debug
 Then, point your browser at your pi's http://piaddress/ to see the
 camera taking pictures. The accompanying client package can obtain and
 provide support for manipulating images from the camera in realtime.
+
+As soon as you close your ssh session, this will cause the camera to
+stop working. To overcome this. Copy another file to your RPi:
+
+```
+$ scp rpisnapper.service pi@yourrpi:
+$ ssh pi@yourrpi
+$ sudo loginctl enable-linger pi
+$ sudo ln -sf /home/pi/rpisnapper.service /etc/systemd/system/
+$ sudo -s
+# systemctl status rpisnapper.service
+# systemctl unmask rpisnapper.service
+# systemctl enable rpisnapper.service
+# systemctl start rpisnapper.service
+# exit
+$ systemctl status rpisnapper.service
+```
+
+- the `loginctl enable-linger pi`
+This will cause the service to start immediately and every time the
+RPi boots, and also restart after a few seconds if the service crashes
+for some reason.
+
+### Troubleshooting
+
+- If the image does not seem to be updating, you might have a
+  permission issue with the captured image.
+  - try `sudo rm /var/run/user/1000/image.jpg` and wait a few seconds.
+  - the file should be owned (`ls -l /var/run/user/1000/image.jpg`) by `pi pi`
+
+## TODO
+
+- Nothing planned.
+
+## License info
+
+The `rpisnap` package is distributed with the same BSD 3-clause
+license as that used by [golang](https://golang.org/LICENSE) itself.
+
+## Reporting bugs
+
+Use the [github `rpisnap` bug
+tracker](https://github.com/tinkerator/rpisnap/issues).
