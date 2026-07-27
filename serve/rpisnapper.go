@@ -28,7 +28,12 @@ import (
 //go:embed js/rpc.js
 var jsRPC []byte
 
-var homePage = template.Must(template.New("home").Parse(`<html>
+var funcMap = template.FuncMap{
+	"formatRaw": func(v interface{}) string {
+		return fmt.Sprintf("%v", v)
+	},
+}
+var homePage = template.Must(template.New("home").Funcs(funcMap).Parse(`<html>
 <head>
   <title>RPi Camera Server</title>
   <script src="/js/rpc.js"></script>
@@ -48,12 +53,16 @@ Gain (1-8):
 <input type="range" min="1" max="8" value="{{.Gain}}" step="0.1" id="yield">
 <span id="gain"></span>
 <br>
-<img width="90%" id="refreshHere" src="image.jpg" style="transform: rotate(180deg);"/>
+V-Flipped:<input type="checkbox" {{if .VFlip}}checked {{end}}id="vflip">
+H-Flipped:<input type="checkbox" {{if .HFlip}}checked {{end}}id="hflip">.
+<br>
+<img width="90%" id="refreshHere" src="image.jpg"/>
 <script>
 var im = document.getElementById('refreshHere');
 setInterval(function() {
   im.src = "image.jpg?t=" + Date.now();
 }, 500);
+
 var slider = document.getElementById('depth');
 var focus = document.getElementById('focus');
 slider.oninput = function() { focus.innerText = this.value; }
@@ -61,6 +70,7 @@ slider.onchange = function() {
   rpc({Cmd:'focus', Value:100.0/Number(this.value)}, cmdStatus);
 }
 focus.innerText = slider.value;
+
 var shutter = document.getElementById('shutter');
 var exposure = document.getElementById('exposure');
 shutter.oninput = function() { exposure.innerText = this.value; }
@@ -68,11 +78,25 @@ shutter.onchange = function() {
   rpc({Cmd:'exposure', Value:Number(this.value)}, cmdStatus);
 }
 exposure.innerText = shutter.value;
+
+var yield = document.getElementById('yield');
+var gain = document.getElementById('gain');
 yield.oninput = function() { gain.innerText = this.value; }
 yield.onchange = function() {
   rpc({Cmd:'gain', Value:Number(this.value)}, cmdStatus);
 }
-exposure.innerText = shutter.value;
+gain.innerText = yield.value;
+
+var vflip = document.getElementById('vflip');
+vflip.onchange = function() {
+  rpc({Cmd:'vflip', Value:(this.checked ? 1:0)}, cmdStatus);
+}
+
+var hflip = document.getElementById('hflip');
+hflip.onchange = function() {
+  rpc({Cmd:'hflip', Value:(this.checked ? 1:0)}, cmdStatus);
+}
+
 function cmdStatus(req, resp) {
   if (resp.Error) {
     console.log("received error: ", resp.Error)
@@ -100,15 +124,14 @@ var (
 	focus    = flag.Float64("focus", 50.0, "manual focus of camera (cm)")
 	exposure = flag.Int("exposure", 30, "exposure time (ms)")
 	gain     = flag.Float64("gain", 2, "selected gain value for camera (1-8)")
+	config   = flag.String("config", "/home/pi/.rpisnap.conf", "config file holding values")
 
 	m         = vars.New()
 	progStart = time.Now()
 	mu        sync.Mutex
 	latest    []byte
 	sinceWhen time.Time
-	fNow      float64
-	expNow    int
-	gainNow   float64
+	theConfig *Config
 	command   = make(chan string)
 )
 
@@ -121,10 +144,12 @@ type State struct {
 	FPS float64
 	// Focus is the number of cm away to focus at.
 	Focus float64
-	// Exposure is the number of ms to expose the picture.
+	// Exposure is the number of usec to expose the picture.
 	Exposure int
 	// Gain is the gain value (1-8).
 	Gain float64
+	// HFlip and VFlip hold the flip values (default to 0 not 1).
+	HFlip, VFlip bool
 }
 
 func RPC(w http.ResponseWriter, r *http.Request) {
@@ -138,6 +163,7 @@ func RPC(w http.ResponseWriter, r *http.Request) {
 	var req rpisnap.Request
 	var resp rpisnap.Response
 
+	var changed bool
 	j := r.FormValue("rpc")
 	if err := json.Unmarshal([]byte(j), &req); err != nil {
 		resp.Error = err.Error()
@@ -156,11 +182,12 @@ func RPC(w http.ResponseWriter, r *http.Request) {
 			val := req.Value
 			if val <= 100 && val >= 0.5 {
 				mu.Lock()
-				fNow = 100.0 / val
+				theConfig.Focus = 100.0 / val
 				mu.Unlock()
 				go func() {
 					command <- fmt.Sprint("focus ", val)
 				}()
+				changed = true
 			} else {
 				resp.Error = "bad focus, expect [0.5,100]"
 			}
@@ -168,32 +195,62 @@ func RPC(w http.ResponseWriter, r *http.Request) {
 			val := int(req.Value)
 			if val > 0 && val <= 40 {
 				mu.Lock()
-				expNow = val
+				theConfig.Exposure = val
 				mu.Unlock()
 				go func() {
 					command <- fmt.Sprint("shutter ", val*1000)
 				}()
+				changed = true
 			} else {
 				resp.Error = "bad exposure, expect [1,200]"
 			}
 		case "gain":
 			val := req.Value
-			if val <= 100 && val >= 0.5 {
+			if val <= 8 && val >= 0.5 {
 				mu.Lock()
-				fNow = 100.0 / val
+				theConfig.Gain = val
 				mu.Unlock()
 				go func() {
 					command <- fmt.Sprint("gain ", val)
 				}()
+				changed = true
 			} else {
-				resp.Error = "bad gain, expect [0.5,100]"
+				resp.Error = "bad gain, expect [0.5,8]"
 			}
+		case "hflip":
+			val := int(req.Value)
+			if val != 0 {
+				val = 1
+			}
+			mu.Lock()
+			theConfig.HFlip = val != 0
+			mu.Unlock()
+			go func() {
+				command <- fmt.Sprint("hflip ", val)
+			}()
+			changed = true
+		case "vflip":
+			val := int(req.Value)
+			if val != 0 {
+				val = 1
+			}
+			mu.Lock()
+			theConfig.VFlip = val != 0
+			mu.Unlock()
+			go func() {
+				command <- fmt.Sprint("vflip ", val)
+			}()
+			changed = true
 		default:
 			resp.Error = "unknown command"
 		}
 	}
 	d, _ := json.Marshal(resp)
 	w.Write(d)
+	if !changed {
+		return
+	}
+	theConfig.Save()
 }
 
 // snarf grabs a photo at a fixed rate.
@@ -263,6 +320,57 @@ func monitor(ctx context.Context) {
 	}
 }
 
+// Config is how we store settings in the *config file.
+type Config struct {
+	// Focus is in cm
+	Focus float64
+	// Exposure is in ms
+	Exposure int
+	// Gain is gain range 0.5-8.0
+	Gain float64
+	// Hflip and VFlip hold the flip values
+	HFlip, VFlip bool
+}
+
+// Save saves the config to *config.
+func (conf *Config) Save() error {
+	f, err := os.Create(*config)
+	if err != nil {
+		return fmt.Errorf("failed to save %q: %v", *config, err)
+	}
+	defer f.Close()
+	enc := json.NewEncoder(f)
+	enc.SetIndent("", "  ")
+	return enc.Encode(*conf)
+}
+
+// Load loads the config from *config.
+func Load() *Config {
+	f, err := os.Open(*config)
+	if err == nil {
+		defer f.Close()
+		dec := json.NewDecoder(f)
+		var conf Config
+		if dec.Decode(&conf) == nil {
+			return &conf
+		}
+	}
+	conf := &Config{
+		Focus:    *focus,
+		Exposure: *exposure,
+		Gain:     *gain,
+	}
+	conf.Save() // OK to fail
+	return conf
+}
+
+func intForBool(yes bool) int {
+	if yes {
+		return 1
+	}
+	return 0
+}
+
 func main() {
 	flag.Parse()
 
@@ -272,11 +380,16 @@ func main() {
 	m.Set("started", progStart.String())
 	m.Set(vSnaps, 0)
 
-	fNow = *focus
-	expNow = *exposure
-	gainNow = *gain
+	theConfig = Load()
 
-	cmd := exec.Command(*pyBin, fmt.Sprintf("--focus=%.2f", 100 / *focus))
+	cmd := exec.Command(*pyBin,
+		fmt.Sprintf("--focus=%.2f", 100/theConfig.Focus),
+		fmt.Sprintf("--gain=%.1f", theConfig.Gain),
+		fmt.Sprintf("--shutter=%d", int(theConfig.Exposure*1000)),
+		fmt.Sprintf("--hflip=%d", intForBool(theConfig.HFlip)),
+		fmt.Sprintf("--vflip=%d", intForBool(theConfig.VFlip)),
+	)
+
 	sIn, err := cmd.StdinPipe()
 	if err != nil {
 		log.Fatalf("failed to create stdin pipe: %v", err)
@@ -298,10 +411,12 @@ func main() {
 		data := State{
 			Snaps:    n,
 			Started:  progStart.String(),
-			FPS:      math.Trunc(10*n*float64(time.Second)/float64(time.Now().Sub(progStart))) / 10,
-			Focus:    fNow,
-			Exposure: expNow,
-			Gain:     gainNow,
+			FPS:      math.Round(10*n*float64(time.Second)/float64(time.Now().Sub(progStart))) / 10,
+			Focus:    theConfig.Focus,
+			Exposure: theConfig.Exposure,
+			Gain:     theConfig.Gain,
+			HFlip:    theConfig.HFlip,
+			VFlip:    theConfig.VFlip,
 		}
 		mu.Unlock()
 		homePage.Execute(w, data)
