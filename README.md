@@ -1,10 +1,11 @@
-# rpisnap - a RPi camera server
+# rpisnap - a RPi camera client and server
 
 ## Overview
 
-This is a small go tool to host a webcam view of the RPi attached
-camera. Go is used to host the webserver, Python3 is used to interact
-directly with the camera.
+This is a client [package](https://zappem.net/pub/net/rpisnap/) and
+small go tool to host a webcam view of the RPi attached camera. Go is
+used to host the webserver, Python3 is used to interact directly with
+the camera.
 
 ## Install pre-requisites
 
